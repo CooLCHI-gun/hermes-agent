@@ -4859,13 +4859,16 @@ Describe agent/tool work only as completed actions, state, or historical work.]"
         # selects which summarizer template is used; every other part of the
         # pipeline (redaction, budget, temporal anchoring, iterative update,
         # focus topic, pruned-skill markers) is shared across styles.
-        if self.prompt_style == "codex":
+        # Defensive read: tests that build the compressor with __new__ (bypassing
+        # __init__) never set prompt_style, so default to "hermes" here.
+        _prompt_style = getattr(self, "prompt_style", "hermes")
+        if _prompt_style == "codex":
             _template_sections = CODEX_STYLE_TEMPLATE.format(
                 summary_budget=summary_budget,
                 _temporal_anchoring_rule=_temporal_anchoring_rule,
                 _PRUNED_SKILLS_SECTION_HEADING=_PRUNED_SKILLS_SECTION_HEADING,
             )
-        elif self.prompt_style == "hybrid":
+        elif _prompt_style == "hybrid":
             _template_sections = HYBRID_STYLE_TEMPLATE.format(
                 summary_budget=summary_budget,
                 _resolved_questions_instructions=_resolved_questions_instructions,
