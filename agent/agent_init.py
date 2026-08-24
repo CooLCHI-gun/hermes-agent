@@ -2220,6 +2220,11 @@ def init_agent(
     compression_abort_on_summary_failure = str(
         _compression_cfg.get("abort_on_summary_failure", False)
     ).lower() in {"true", "1", "yes"}
+    # Summary prompt style: hermes (default, unchanged) | codex | hybrid.
+    # Unknown values fall back to hermes so a typo never changes behaviour.
+    compression_prompt_style = str(_compression_cfg.get("prompt_style", "hermes")).strip().lower()
+    if compression_prompt_style not in ("hermes", "codex", "hybrid"):
+        compression_prompt_style = "hermes"
     # Per-model threshold overrides: keys are substring-matched against the
     # model name (longest match wins). Empty dict = use the global threshold
     # for all models (backward compatible).
@@ -2756,6 +2761,7 @@ def init_agent(
             proactive_prune_min_reclaim_tokens=compression_proactive_prune_min_reclaim,
             min_tail_user_messages=compression_min_tail_users,
             tail_mode=compression_tail_mode,
+            prompt_style=compression_prompt_style,
         )
     _bind_session_state = getattr(agent.context_compressor, "bind_session_state", None)
     if callable(_bind_session_state):

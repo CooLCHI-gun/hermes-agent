@@ -110,6 +110,63 @@ def _is_summary_access_or_quota_error(exc: Exception) -> bool:
 
 HISTORICAL_TASK_HEADING = "## Historical Task Snapshot"
 
+# Prompt styles for the compaction summarizer (see ContextCompressor.prompt_style).
+# - "hermes"  : structured 9-section template (historical default, unchanged)
+# - "codex"   : OpenAI Codex 9-line handoff prompt (continuation-first)
+# - "hybrid"  : Codex handoff framework + Hermes redundancy protection + Be CONCRETE
+# A/B evidence (2026-08, 9 sessions x 18 continuation runs): codex wins 4 / ties 5 /
+# never loses on real continuation vs ground truth; hermes' only advantage is
+# no-redundancy (Resolved Questions / Completed Actions prevent repeated work).
+# See compression-architecture skill -> references/codex-harness-compaction-2026-08.md
+
+CODEX_STYLE_TEMPLATE = """You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.
+
+Include:
+- Current progress and key decisions made
+- Important context, constraints, or user preferences
+- What remains to be done (clear next steps)
+- Any critical data, examples, or references needed to continue
+
+Be concise, structured, and focused on helping the next LLM seamlessly continue the work. Target ~{summary_budget} tokens.
+{_temporal_anchoring_rule}
+{_PRUNED_SKILLS_SECTION_HEADING}
+[If any [SKILL_PRUNED: ...reload with skill_view(...)] markers appear in the input,
+repeat each one verbatim here — copy the exact text, do NOT paraphrase, summarize,
+or describe them. These markers tell the agent which skills must be reloaded before
+use. If none appear, omit this section entirely.]
+
+Write only the summary body. Do not include any preamble or prefix."""
+
+HYBRID_STYLE_TEMPLATE = """You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.
+
+Include:
+- Current progress and key decisions made
+- Important context, constraints, or user preferences
+- What remains to be done (clear next steps)
+- Any critical data, examples, or references needed to continue
+
+## Resolved Questions
+{_resolved_questions_instructions}
+
+## Completed Actions
+[Numbered list of concrete actions taken — include tool used, target, and outcome.
+Format each as: N. ACTION target — outcome [tool: name]
+Example:
+1. READ config.py:45 — found `==` should be `!=` [tool: read_file]
+2. PATCH config.py:45 — changed `==` to `!=` [tool: patch]
+3. TEST `pytest tests/` — 3/50 failed: test_parse, test_validate, test_edge [tool: terminal]
+Be specific with file paths, commands, line numbers, and results.]
+
+Target ~{summary_budget} tokens. Be CONCRETE — include file paths, command outputs, error messages, line numbers, and specific values. Avoid vague descriptions like "made some changes" — say exactly what changed.
+{_temporal_anchoring_rule}
+{_PRUNED_SKILLS_SECTION_HEADING}
+[If any [SKILL_PRUNED: ...reload with skill_view(...)] markers appear in the input,
+repeat each one verbatim here — copy the exact text, do NOT paraphrase, summarize,
+or describe them. These markers tell the agent which skills must be reloaded before
+use. If none appear, omit this section entirely.]
+
+Write only the summary body. Do not include any preamble or prefix."""
+
 
 SUMMARY_PREFIX = (
     "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted "
@@ -3076,6 +3133,7 @@ class ContextCompressor(ContextEngine):
         proactive_prune_min_reclaim_tokens: int = 4096,
         min_tail_user_messages: int = 1,
         tail_mode: str = "legacy",
+        prompt_style: str = "hermes",
     ):
         self.model = model
         self.base_url = base_url
@@ -3138,6 +3196,14 @@ class ContextCompressor(ContextEngine):
         # one until the prompt has regrown the tokens just reclaimed.
         self._proactive_prune_rearm_tokens: int = 0
         self.min_tail_user_messages = min_tail_user_messages
+        # Summary prompt style: "hermes" (structured 9-section template, the
+        # default and unchanged behaviour), "codex" (OpenAI Codex 9-line
+        # handoff prompt), or "hybrid" (Codex handoff framework + Hermes
+        # redundancy protection + "Be CONCRETE" instruction). Only affects the
+        # summarizer prompt assembled in _generate_summary; all other
+        # compression logic, budget, redaction, and temporal anchoring are
+        # shared across styles.
+        self.prompt_style = prompt_style if prompt_style in ("hermes", "codex", "hybrid") else "hermes"
         self.summary_target_ratio = max(0.10, min(summary_target_ratio, 0.80))
         self.quiet_mode = quiet_mode
         # Output-token reservation: the provider carves max_tokens out of the
@@ -4784,8 +4850,25 @@ Describe agent/tool work only as completed actions, state, or historical work.]"
         else:
             _temporal_anchoring_rule = ""
 
-        # Shared structured template (used by both paths).
-        _template_sections = f"""{HISTORICAL_TASK_HEADING}
+        # Shared structured template (used by both paths). The prompt style
+        # selects which summarizer template is used; every other part of the
+        # pipeline (redaction, budget, temporal anchoring, iterative update,
+        # focus topic, pruned-skill markers) is shared across styles.
+        if self.prompt_style == "codex":
+            _template_sections = CODEX_STYLE_TEMPLATE.format(
+                summary_budget=summary_budget,
+                _temporal_anchoring_rule=_temporal_anchoring_rule,
+                _PRUNED_SKILLS_SECTION_HEADING=_PRUNED_SKILLS_SECTION_HEADING,
+            )
+        elif self.prompt_style == "hybrid":
+            _template_sections = HYBRID_STYLE_TEMPLATE.format(
+                summary_budget=summary_budget,
+                _resolved_questions_instructions=_resolved_questions_instructions,
+                _temporal_anchoring_rule=_temporal_anchoring_rule,
+                _PRUNED_SKILLS_SECTION_HEADING=_PRUNED_SKILLS_SECTION_HEADING,
+            )
+        else:
+            _template_sections = f"""{HISTORICAL_TASK_HEADING}
 {_historical_task_instructions}
 
 ## Goal

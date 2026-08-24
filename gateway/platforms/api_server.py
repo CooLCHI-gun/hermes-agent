@@ -2263,12 +2263,74 @@ class APIServerAdapter(BasePlatformAdapter):
             ("POST", "/v1/runs/{run_id}/approval", self._handle_run_approval),
             ("POST", "/v1/runs/{run_id}/steer", self._handle_steer_run),
             ("POST", "/v1/runs/{run_id}/stop", self._handle_stop_run),
+            # Kanban bridge (/api/kanban/*) — served for the Hermex mobile
+            # client. A single handler per HTTP method dispatches on the path
+            # (see _handle_kanban); payloads mirror the upstream WebUI bridge.
+            ("GET", "/api/kanban/{tail:.*}", self._handle_kanban),
+            ("POST", "/api/kanban/{tail:.*}", self._handle_kanban),
+            ("PATCH", "/api/kanban/{tail:.*}", self._handle_kanban),
+            ("DELETE", "/api/kanban/{tail:.*}", self._handle_kanban),
         ]
         if _CRON_AVAILABLE:
             # Chronos managed-cron fire webhook (NAS → agent). Authenticated
             # by a NAS-minted JWT (NOT API_SERVER_KEY).
             routes.append(("POST", "/api/cron/fire", self._handle_cron_fire))
         return routes
+
+    # ------------------------------------------------------------------
+    # Kanban bridge
+    # ------------------------------------------------------------------
+
+    async def _handle_kanban(self, request: "web.Request") -> "web.Response":
+        """Serve the ``/api/kanban/*`` bridge for the Hermex mobile client.
+
+        Dispatches on ``request.method`` + ``request.path`` into
+        ``hermes_cli.kanban_api_bridge.handle_kanban_request``, which maps the
+        upstream WebUI's Kanban domain to JSON payloads. Bearer auth is
+        enforced exactly like the other /api routes (``_check_auth``).
+        """
+        auth_err = self._check_auth(request)
+        if auth_err:
+            return auth_err
+
+        body: Optional[dict] = None
+        if request.method in ("POST", "PATCH", "DELETE"):
+            try:
+                if request.can_read_body:
+                    raw = await request.read()
+                    if raw and raw.strip():
+                        body = json.loads(raw)
+                        if not isinstance(body, dict):
+                            return web.json_response(
+                                {"error": "JSON body must be an object"}, status=400
+                            )
+            except json.JSONDecodeError:
+                return web.json_response({"error": "invalid JSON body"}, status=400)
+            except Exception as exc:  # defensive: never 500 a malformed request
+                logger.warning("kanban body read failed: %s", exc)
+                return web.json_response({"error": "invalid request body"}, status=400)
+
+        try:
+            from hermes_cli.kanban_api_bridge import handle_kanban_request
+
+            # The same handler serves both the base route and the
+            # /p/<profile> mirror; aiohttp exposes the matched tail for both,
+            # so rebuild the canonical /api/kanban/* path from match_info.
+            tail = request.match_info.get("tail") or ""
+            canonical_path = f"/api/kanban/{tail}" if tail else "/api/kanban"
+
+            status, payload = await asyncio.to_thread(
+                handle_kanban_request,
+                request.method,
+                canonical_path,
+                request.query_string,
+                body,
+            )
+        except Exception as exc:  # defensive: bridge must never 500 the client
+            logger.exception("kanban bridge internal error: %s", exc)
+            return web.json_response({"error": "internal error"}, status=500)
+
+        return web.json_response(payload, status=status)
 
     # ------------------------------------------------------------------
     # Session header helpers
@@ -5350,6 +5412,12 @@ class APIServerAdapter(BasePlatformAdapter):
                 "prompt_tokens": usage.get("input_tokens", 0),
                 "completion_tokens": usage.get("output_tokens", 0),
                 "total_tokens": usage.get("total_tokens", 0),
+                # Context-window fields (populated by _run_agent in
+                # gateway/run.py) so WebUI/Hermex context-ring indicator
+                # gets the data via /v1/chat/completions responses.
+                "last_prompt_tokens": usage.get("last_prompt_tokens", 0),
+                "context_length": usage.get("context_length", 0),
+                "threshold_tokens": usage.get("threshold_tokens", 0),
             },
         }
         if is_partial or is_failed or not completed:
@@ -5711,6 +5779,9 @@ class APIServerAdapter(BasePlatformAdapter):
                 "input_tokens": usage.get("input_tokens", 0),
                 "output_tokens": usage.get("output_tokens", 0),
                 "total_tokens": usage.get("total_tokens", 0),
+                "last_prompt_tokens": usage.get("last_prompt_tokens", 0),
+                "context_length": usage.get("context_length", 0),
+                "threshold_tokens": usage.get("threshold_tokens", 0),
             }
             incomplete_history = list(conversation_history)
             incomplete_history.append({"role": "user", "content": user_message})
@@ -6053,6 +6124,9 @@ class APIServerAdapter(BasePlatformAdapter):
                     "input_tokens": usage.get("input_tokens", 0),
                     "output_tokens": usage.get("output_tokens", 0),
                     "total_tokens": usage.get("total_tokens", 0),
+                    "last_prompt_tokens": usage.get("last_prompt_tokens", 0),
+                    "context_length": usage.get("context_length", 0),
+                    "threshold_tokens": usage.get("threshold_tokens", 0),
                 }
                 _failed_history = list(conversation_history)
                 _failed_history.append({"role": "user", "content": user_message})
@@ -6157,6 +6231,9 @@ class APIServerAdapter(BasePlatformAdapter):
                     "input_tokens": usage.get("input_tokens", 0),
                     "output_tokens": usage.get("output_tokens", 0),
                     "total_tokens": usage.get("total_tokens", 0),
+                    "last_prompt_tokens": usage.get("last_prompt_tokens", 0),
+                    "context_length": usage.get("context_length", 0),
+                    "threshold_tokens": usage.get("threshold_tokens", 0),
                 }
                 await _write_event("response.failed", {
                     "type": "response.failed",
