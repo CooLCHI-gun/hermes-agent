@@ -77,7 +77,7 @@ def _fake_summary_response(content="summary result"):
 
 
 def _run_summary(style, turns):
-    """Run _generate_summary with call_llm patched, capture the user prompt."""
+    """Run _generate_summary with call_llm patched, capture the messages."""
     captured = {}
 
     with patch("agent.context_compressor.call_llm", return_value=_fake_summary_response()) as m:
@@ -87,10 +87,10 @@ def _run_summary(style, turns):
         comp._summary_failure_cooldown_until = 0.0
         summary = comp._generate_summary(turns)
         call_messages = m.call_args.kwargs.get("messages", [])
-        captured["user_prompt"] = "\n".join(
-            msg.get("content", "") for msg in call_messages if msg.get("role") == "user"
+        captured["all_text"] = "\n".join(
+            str(msg.get("content", "")) for msg in call_messages
         )
-    return summary, captured["user_prompt"]
+    return summary, captured["all_text"]
 
 
 _SAMPLE_TURNS = [
@@ -109,6 +109,17 @@ def test_hermes_style_uses_9_section_template():
     assert "## Resolved Questions" in prompt
     assert "## Critical Context" in prompt
     assert "summary result" in summary  # wrapped with SUMMARY_PREFIX
+
+
+def test_guardrails_present_in_all_styles():
+    """PARKED/pending + completion-evidence guardrails live in the shared
+    preamble, so every style gets them (Sonar review 2026-08-22)."""
+    for style in ("hermes", "codex", "hybrid"):
+        summary, prompt = _run_summary(style, _SAMPLE_TURNS)
+        assert "PARKED / pending" in prompt
+        assert "not certain whether an item was actually completed" in prompt
+        assert "backed by concrete evidence" in prompt
+        assert "do not infer completion from intention" in prompt
 
 
 def test_codex_style_uses_handoff_template():

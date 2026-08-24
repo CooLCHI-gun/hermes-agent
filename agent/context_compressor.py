@@ -4829,7 +4829,12 @@ Describe agent/tool work only as completed actions, state, or historical work.]"
             "NEVER include API keys, tokens, passwords, secrets, credentials, "
             "or connection strings in the summary — replace any that appear "
             "with [REDACTED]. Note that credentials were present, but do not "
-            "preserve their values."
+            "preserve their values. "
+            "If you are not certain whether an item was actually completed, "
+            "classify it as PARKED / pending — never as resolved or completed. "
+            "Every Completed Action must be backed by concrete evidence in the "
+            "conversation (a tool call, file path, commit hash, or command "
+            "output); do not infer completion from intention."
         )
 
         # Temporal anchoring directive. Rewrites relative / still-pending-sounding
